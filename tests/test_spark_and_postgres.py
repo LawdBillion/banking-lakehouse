@@ -92,3 +92,16 @@ def test_full_pipeline_and_api_on_postgres(tmp_path):
         assert api.get("/customer/C000001/transactions?limit=3", headers=h).status_code == 200
         assert api.get("/audit/log?limit=5", headers=h).json()["pagination"]["total"] >= 2
     warehouse.metadata.drop_all(engine)
+
+
+def test_spark_still_runs_when_orphans_are_replayed(env):
+    pytest.importorskip("pyspark")
+    s, client = env
+    run_pipeline(s, http_client=client, retry_policy=NO_SLEEP, engine="spark")
+    advance_day(s)
+    run = run_pipeline(s, http_client=client, retry_policy=NO_SLEEP, engine="spark")
+    txn = next(r for r in run["silver"] if r["entity"] == "transactions")
+    assert run["status"] == "success"
+    assert txn["orphans_replayed"] > 0 and txn["engine"] == "spark"
+    assert txn["rows_in"] == (txn["rows_clean"] + txn["rows_rejected"]
+                              + txn["orphans_quarantined"] + txn["duplicates_removed"])

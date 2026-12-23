@@ -38,6 +38,7 @@ class Settings:
     jwt_ttl_minutes: int
     app_env: str
     demo_password: str
+    max_orphan_retries: int = 10  # replays before an orphan is left in quarantine for good
 
     # ---- derived paths -------------------------------------------------
     @property
@@ -97,4 +98,5 @@ def get_settings() -> Settings:
         jwt_ttl_minutes=_int("JWT_TTL_MINUTES", 60),
         app_env=os.environ.get("APP_ENV", "development"),
         demo_password=os.environ.get("DEMO_PASSWORD", DEV_DEMO_PASSWORD),
+        max_orphan_retries=_int("MAX_ORPHAN_RETRIES", 10),
     )

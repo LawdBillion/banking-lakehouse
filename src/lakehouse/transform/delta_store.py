@@ -98,7 +98,7 @@ class DeltaStore:
     # ------------------------------------------------------------------ reads
     def read(self, spec: TableSpec, columns: list[str] | None = None,
              where: list[tuple[str, str, object]] | None = None) -> pd.DataFrame:
-        """Read selected columns, then filter in pandas. `where` = [(column, "isin"|"eq"|"gt", value), ...] (AND).
+        """Read selected columns, filtering in pandas batch by batch. `where` = [(column, "isin"|"eq"|"gt", value), ...] (AND).
 
         Filters are deliberately NOT pushed into the Arrow scanner: after a Delta MERGE, delta-rs rewrites files
         with string_view columns while the dataset schema still says string, and any pushed-down predicate that
@@ -111,18 +111,26 @@ class DeltaStore:
             return pd.DataFrame(columns=names)
         where = where or []
         read_cols = list(dict.fromkeys([*names, *[w[0] for w in where]]))
-        table = DeltaTable(self.uri(spec)).to_pyarrow_dataset().to_table(columns=read_cols, use_threads=ARROW_THREADS)
-        df = table.to_pandas(use_threads=ARROW_THREADS)
-        for col, op, value in where:
-            if op == "isin":
-                df = df[df[col].isin(value)]
-            elif op == "eq":
-                df = df[df[col] == value]
-            elif op == "gt":
-                df = df[df[col] > value]
-            else:
-                raise ValueError(f"unsupported filter op {op!r}")
-        return df[names].reset_index(drop=True)
+        def keep(df: pd.DataFrame) -> pd.DataFrame:
+            for col, op, value in where:
+                if op == "isin":
+                    df = df[df[col].isin(value)]
+                elif op == "eq":
+                    df = df[df[col] == value]
+                elif op == "gt":
+                    df = df[df[col] > value]
+                else:
+                    raise ValueError(f"unsupported filter op {op!r}")
+            return df[names]
+
+        dataset = DeltaTable(self.uri(spec)).to_pyarrow_dataset()
+        # filter one record batch at a time, so memory grows with the matching rows rather than the table
+        batches = dataset.to_batches(columns=read_cols, use_threads=ARROW_THREADS)
+        parts = [keep(b.to_pandas(use_threads=ARROW_THREADS)) for b in batches if b.num_rows]
+        parts = [p for p in parts if not p.empty]
+        if not parts:
+            parts = [keep(dataset.schema.empty_table().select(read_cols).to_pandas())]
+        return pd.concat(parts, ignore_index=True)
 
     def changed_since(self, spec: TableSpec, stamp: pd.Timestamp | None, columns: list[str] | None = None) -> pd.DataFrame:
         """Rows whose `_lake_updated_at` is strictly after `stamp` (all rows if stamp is None)."""

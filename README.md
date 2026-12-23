@@ -21,6 +21,8 @@ lakehouse serve                    # http://127.0.0.1:8000/docs
 pytest
 ```
 
+If you have a `data/` folder from an earlier version, delete it first: the quarantine table has a new column.
+
 The demo loads the data, re-runs with no changes, simulates a day of source activity and runs again. On that last run
 it picks up 534 new and 72 updated transactions and recomputes 293 of the customers, not all of them.
 
@@ -32,7 +34,8 @@ it picks up 534 new and 72 updated transactions and recomputes 293 of the custom
   `MERGE`, so re-running a batch does nothing.
 - Gold tables are recomputed only for the customers, accounts and dates that changed. A test checks that this gives
   the same result as a full rebuild.
-- Rows whose parent has not arrived are quarantined and retried on later runs.
+- Rows whose parent has not arrived are quarantined and retried on later runs, up to `MAX_ORPHAN_RETRIES` (10).
+  After that they stay in quarantine marked as expired.
 
 ## API access
 
@@ -43,9 +46,6 @@ are written to an audit table.
 ## Limitations
 
 - Local only. Delta tables are on disk (delta-rs), and Spark runs in local mode on the transaction step alone.
-- `--engine spark` falls back to pandas whenever quarantined orphans are being retried. Some generated orphans
-  never resolve, so in the demo that is every later run, and the run record still says `spark`.
-- Orphans have no retry limit.
-- Delta tables are read into pandas and filtered there, so writes are incremental but reads are not.
+- Table scans are filtered batch by batch, which limits memory, but the selected columns are still read in full.
 - The watermark state is a single-writer JSON file.
-- Tested up to about 66,000 transactions. The Docker image has not been built and CI has not run.
+- Tested up to about 66,000 transactions. CI runs the tests and builds the Docker image. `docker compose up` has not been run.

@@ -98,7 +98,8 @@ def run_pipeline(settings: Settings, *, mode: str = "incremental", engine: str =
         # ---------------- 2. silver
         for entity in ENTITY_ORDER:
             run["silver"].append(process_entity(entity, landing=landing, store=store, run_id=run_id, stamp=stamp,
-                                                engine=engine))
+                                                engine=engine,
+                                                max_orphan_retries=settings.max_orphan_retries))
 
         # ---------------- 3. gold (incremental off silver's _lake_updated_at)
         gold_wm = state.get("gold.watermark")

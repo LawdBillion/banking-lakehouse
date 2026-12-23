@@ -96,7 +96,7 @@ GOLD_DAILY_TRANSACTIONS = TableSpec("gold", "daily_transactions", ("txn_date", "
 
 QUARANTINE = TableSpec("quarantine", "records", (), (
     _f("entity", STR), _f("batch_id", STR), _f("run_id", STR), _f("reason", STR), _f("record_json", STR),
-    _f("quarantined_at", TS)), order_col=None, hash_exclude=())
+    _f("quarantined_at", TS), _f("attempts", I64)), order_col=None, hash_exclude=())
 
 SILVER = {s.name: s for s in (SILVER_CUSTOMERS, SILVER_ACCOUNTS, SILVER_TRANSACTIONS, SILVER_PAYMENTS, SILVER_LOANS)}
 GOLD = {s.name: s for s in (GOLD_CUSTOMER_360, GOLD_ACCOUNT_SUMMARY, GOLD_DAILY_TRANSACTIONS)}
