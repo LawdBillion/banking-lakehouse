@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install ruff
+      - run: ruff check src tests
+
+  test:
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    services:
+      postgres:                       # real PostgreSQL for the serving-layer test (ON CONFLICT upserts, NUMERIC, timestamptz)
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lakehouse
+          POSTGRES_PASSWORD: lakehouse
+          POSTGRES_DB: warehouse
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lakehouse -d warehouse"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_POSTGRES_URL: postgresql+psycopg2://lakehouse:lakehouse@localhost:5432/warehouse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - uses: actions/setup-java@v4      # PySpark parity tests
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -e ".[spark,dev]"
+      - run: pytest -ra
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t banking-lakehouse:ci .
+      - name: Smoke test the image
+        run: |
+          docker run --rm banking-lakehouse:ci lakehouse --help
+          docker run --rm -e DATA_DIR=/tmp/d banking-lakehouse:ci sh -c "lakehouse demo --customers 150 | tail -5"
+      - name: Validate compose file
+        run: docker compose config -q

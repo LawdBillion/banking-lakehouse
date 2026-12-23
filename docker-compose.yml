@@ -1,0 +1,103 @@
+# Full local stack:  PostgreSQL  +  simulated source systems  +  scheduled pipeline  +  provisioning API
+#
+#   cp .env.example .env            # optional: override the development defaults
+#   docker compose up --build
+#   open http://127.0.0.1:8000/docs
+#
+# Simulate a day of source-system activity, then watch the next scheduled run pick up only the changes:
+#   docker compose run --rm advance-day
+#
+# All data is SYNTHETIC. The development secrets below are placeholders: change them in .env for anything
+# beyond a laptop (the API refuses to start with the defaults when APP_ENV=production).
+
+x-env: &env
+  DATA_DIR: /data
+  WAREHOUSE_URL: postgresql+psycopg2://lakehouse:${POSTGRES_PASSWORD:-lakehouse_dev}@postgres:5432/warehouse
+  SOURCE_API_URL: http://source-api:8001
+  SOURCE_API_KEY: ${SOURCE_API_KEY:-dev-source-key}
+  JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+  DEMO_PASSWORD: ${DEMO_PASSWORD:-demo-password-change-me}
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-app: &app
+  build:
+    context: .
+    args:
+      WITH_SPARK: ${WITH_SPARK:-false}
+  image: banking-lakehouse:local
+  environment: *env
+  volumes:
+    - lakehouse-data:/data
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lakehouse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_dev}
+      POSTGRES_DB: warehouse
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lakehouse -d warehouse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # one-shot: create the simulated source systems the FIRST time only (regenerating would invalidate watermarks)
+  generate:
+    <<: *app
+    command: ["sh", "-c", "[ -f /data/source/_sim_meta.json ] && echo 'sources already exist' || lakehouse generate --customers ${CUSTOMERS:-1000}"]
+    restart: "no"
+
+  source-api:
+    <<: *app
+    command: ["lakehouse", "source-api", "--host", "0.0.0.0", "--port", "8001", "--fail-every", "${MOCK_API_FAIL_EVERY:-0}"]
+    depends_on:
+      generate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # one-shot: create tables + demo users once, so the pipeline and API never race on schema creation
+  init-db:
+    <<: *app
+    command: ["lakehouse", "init-db"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  pipeline:
+    <<: *app
+    command: ["lakehouse", "schedule", "--interval", "${PIPELINE_INTERVAL_SECONDS:-300}"]
+    depends_on:
+      source-api:
+        condition: service_healthy
+      init-db:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    command: ["lakehouse", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"   # loopback only; put a reverse proxy / API gateway in front for anything else
+    depends_on:
+      init-db:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  advance-day:
+    <<: *app
+    profiles: ["tools"]
+    command: ["lakehouse", "advance-day"]
+    restart: "no"
+
+volumes:
+  lakehouse-data:
+  pgdata:
